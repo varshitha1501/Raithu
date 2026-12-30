@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GuruMitra: AI learning companion</title>
+<style>
+:root{color-scheme:light;--bg:#fff;--card:#f5f0ff;--ink:#2a1650;--main:#7c4ddb;--hi:#d9c6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+header{background:#e6d9ff;color:#2a1650;padding:18px;text-align:center;border-bottom:2px solid var(--main)}h1{margin:0 0 4px;font:700 28px Georgia,serif;color:#5b21b6}
+body,button,select,input,textarea{font-weight:700}
+.msg{border:1px solid #d9c6ff;line-height:1.6;box-shadow:0 4px 12px #7c4ddb22}button:hover{filter:brightness(1.18)}:focus-visible{outline:2px solid var(--main);outline-offset:2px}
+main{max-width:760px;margin:auto;padding:12px 12px 90px}nav{display:flex;gap:6px}
+button,select,input,textarea{font:inherit;padding:9px;border-radius:8px;border:1px solid #8886;background:var(--card);color:var(--ink)}
+button{cursor:pointer;background:var(--main);color:#fff;border:0}nav button{flex:1;margin:8px 0}nav .on{background:var(--hi);color:#222}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}textarea{width:100%;min-height:80px}
+.msg{white-space:pre-wrap;background:var(--card);padding:12px;border-radius:10px;margin:8px 0}.me{border-left:5px solid var(--hi)}
+section{display:none}section.on{display:block}
+</style></head><body>
+<header><h1>Elite Minds</h1><div id="stats"></div></header>
+<main>
+<div class="row">
+<input id="name" placeholder="Your name">
+<select id="grade"></select>
+<select id="subject"><option>Mathematics</option><option>Physics</option><option>Chemistry</option></select>
+<select id="pace"><option>Slow and detailed</option><option selected>Normal</option><option>Fast and brief</option></select>
+<select id="lang"><option value="en-IN">English</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="ta-IN">Tamil</option><option value="es-ES">Spanish</option></select>
+</div>
+<nav><button data-t="tutor" class="on">Tutor</button><button data-t="quiz">Quiz</button><button data-t="progress">Progress</button></nav>
+
+<section id="tutor" class="on">
+<div id="chat"><div class="msg">Ask a doubt, or upload a photo of a question, notes or a diagram.</div></div>
+<textarea id="q" placeholder="Type your question"></textarea>
+<div class="row"><input id="img" type="file" accept="image/*"></div>
+<div class="row"><button id="ask">Ask</button><button id="hint">Give me a hint</button><button id="digit">Convert notes to text</button><button id="mic">Speak</button><button id="say">Read aloud</button></div>
+</section>
+
+<section id="quiz">
+<div class="row"><input id="topic" placeholder="Topic, e.g. fractions"><button id="make">New quiz</button></div>
+<div id="qs"></div>
+</section>
+
+<section id="progress"><div id="report" class="msg"></div><div class="row"><button id="next">Suggest what to learn next</button></div><div id="plan" class="msg">Take a quiz first for better suggestions.</div></section>
+</main>
+<style>
+#fab{position:fixed;right:16px;bottom:16px;border-radius:30px;padding:14px 18px;box-shadow:0 6px 18px #7c4ddb66;z-index:5}
+#helper{position:fixed;right:16px;bottom:80px;width:min(340px,calc(100vw - 32px));background:#fff;border:2px solid var(--main);border-radius:14px;padding:10px;z-index:5}
+#helper[hidden]{display:none}#hlog{max-height:45vh;overflow-y:auto}#helper form{display:flex;gap:6px}#hq{flex:1;min-width:0}
+</style>
+<div id="helper" hidden><div>AI Assistant</div><div id="hlog"><div class="msg">Hi! Ask me a quick doubt or how to use this app.</div></div><form id="hform"><input id="hq" placeholder="Type here" aria-label="Message the assistant"><button>Send</button></form></div>
+<button id="fab" aria-expanded="false">🤖 Ask AI</button>
+<script>
+const $ = id => document.getElementById(id);
+for (let g = 5; g <= 12; g++) $('grade').add(new Option('Class ' + g, g, false, g === 8));
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let me = load('me', { xp: 0, log: [] }), board = load('board', {}), history = [], lastAnswer = '';
+const prefs = load('prefs', {});
+for (const id of ['name','grade','subject','pace','lang']) {
+  if (prefs[id]) $(id).value = prefs[id];
+  $(id).onchange = () => { prefs[id] = $(id).value; save('prefs', prefs); stats(); };
+}
+
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('nav button,section').forEach(e => e.classList.remove('on'));
+  b.classList.add('on'); $(b.dataset.t).classList.add('on'); stats();
+});
+
+function system() {
+  const acc = me.log.length ? Math.round(100 * me.log.reduce((a, l) => a + l.score / l.total, 0) / me.log.length) : null;
+  return `You are a patient school tutor for Class ${$('grade').value} ${$('subject').value}. Reply in ${$('lang').selectedOptions[0].text}. Pace: ${$('pace').value}. ${acc === null ? '' : `The student's quiz average is ${acc}%; adjust difficulty.`} Explain step by step, state formulas and units, verify the final answer, give one real-life example, then ask one short question to check understanding. Use plain text and Unicode maths symbols, no LaTeX or markdown. Say so if an image is unreadable. Stay on school topics.`;
+}
+
+async function gemini(input, instruction = system()) {
+  const sample = window.claude ? await window.claude.use('sample') : null;
+  if (!sample) throw new Error('AI is not available here. Open the published link while signed in to Claude.');
+  const images = input.filter(p => p.type === 'image').map(p => p.blob);
+  const prompt = instruction + '\n\n' + input.filter(p => p.type === 'text').map(p => p.text).join('\n');
+  try {
+    const r = await sample(prompt, { cache: false, ...(images.length ? { images } : {}) });
+    return r.text;
+  } catch (e) {
+    throw new Error('The AI request failed (' + (e.code || 'error') + '): ' + e.message);
+  }
+}
+
+// Shrink photos before upload to save bandwidth
+async function photo(file) {
+  const bmp = await createImageBitmap(file), k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = bmp.width * k; c.height = bmp.height * k;
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return { type: 'image', blob: await new Promise(done => c.toBlob(done, 'image/jpeg', 0.75)) };
+}
+
+const warn = t => bubble(t);
+function bubble(text, mine) {
+  const d = document.createElement('div'); d.className = 'msg' + (mine ? ' me' : ''); d.textContent = text;
+  $('chat').append(d); d.scrollIntoView(); return d;
+}
+
+async function ask(mode) {
+  const file = $('img').files[0];
+  let q = $('q').value.trim();
+  if (mode === 'digit' && !file) return warn('Upload a photo first.');
+  if (mode === 'digit') q = 'Transcribe this image exactly into digital text. Do not solve or translate it.';
+  if (mode === 'hint') q = 'Give only the next hint, not the full answer. ' + q;
+  if (!q && !file) return;
+  bubble(q || 'Explain this image', true);
+  const out = bubble('Thinking…'), cacheKey = [$('grade').value, $('subject').value, $('lang').value, q].join('|');
+  try {
+    const context = history.slice(-6).join('\n');
+    const input = [{ type: 'text', text: `${context ? 'Earlier conversation:\n' + context + '\n\n' : ''}Student: ${q || 'Explain this image.'}` }];
+    if (file) input.push(await photo(file));
+    lastAnswer = await gemini(input);
+    out.textContent = lastAnswer;
+    history.push('Student: ' + q, 'Tutor: ' + lastAnswer);
+    if (!file) { const c = load('cache', {}); c[cacheKey] = lastAnswer; save('cache', c); }
+    me.xp += 5; stats(); $('q').value = ''; $('img').value = '';
+  } catch (e) {
+    const saved = !file && load('cache', {})[cacheKey];
+    out.textContent = saved ? 'Saved answer (offline):\n' + saved : e.message;
+  }
+}
+$('ask').onclick = () => ask(); $('hint').onclick = () => ask('hint'); $('digit').onclick = () => ask('digit');
+
+let listening = null;
+$('mic').onclick = () => {
+  if (listening) return listening.stop();
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return warn('Voice input is not available here. Open this page in Chrome or Edge, or type your question.');
+  const rec = new SR(); rec.lang = $('lang').value;
+  rec.onresult = e => $('q').value = e.results[0][0].transcript;
+  rec.onerror = e => warn(e.error === 'not-allowed' ? 'Microphone is blocked. Allow it for this site in your browser settings (the Claude app cannot use it), then try again.' : e.error === 'no-speech' ? 'I did not hear anything. Tap Speak and try again.' : 'Microphone error: ' + e.error);
+  rec.onend = () => { listening = null; $('mic').textContent = 'Speak'; };
+  try { rec.start(); listening = rec; $('mic').textContent = 'Stop listening'; } catch (e) { warn('Could not start the microphone: ' + e.message); }
+};
+// Read each sentence with a voice that matches its script
+let voices = [];
+const loadVoices = () => { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; };
+loadVoices();
+if (window.speechSynthesis) speechSynthesis.onvoiceschanged = loadVoices;
+const langOf = t => /[\u0C00-\u0C7F]/.test(t) ? 'te-IN' : /[\u0900-\u097F]/.test(t) ? 'hi-IN' : /[\u0B80-\u0BFF]/.test(t) ? 'ta-IN' : $('lang').value === 'es-ES' ? 'es-ES' : 'en-IN';
+$('say').onclick = () => {
+  if (!window.speechSynthesis) return warn('Read aloud is not supported in this browser.');
+  if (speechSynthesis.speaking || speechSynthesis.pending) return speechSynthesis.cancel();
+  if (!lastAnswer) return warn('Ask a question first, then tap Read aloud.');
+  loadVoices();
+  const missing = new Set();
+  for (const part of lastAnswer.match(/[^.!?।\n]+[.!?।]*/g) || []) {
+    if (!part.trim()) continue;
+    const lang = langOf(part), code = lang.slice(0, 2);
+    const match = voices.filter(v => v.lang.toLowerCase().startsWith(code));
+    const voice = match.find(v => v.lang.replace('_', '-') === lang) || match[0];
+    if (!voice && voices.length && code !== 'en') { missing.add({ te: 'Telugu', hi: 'Hindi', ta: 'Tamil', es: 'Spanish' }[code]); continue; }
+    const u = new SpeechSynthesisUtterance(part.trim()); u.lang = lang; if (voice) u.voice = voice;
+    speechSynthesis.speak(u);
+  }
+  if (missing.size) warn('This device has no ' + [...missing].join(' or ') + ' voice. Add it in your device’s text-to-speech settings, then reload the page.');
+};
+
+$('make').onclick = async () => {
+  const topic = $('topic').value.trim() || 'mixed revision', subject = $('subject').value;
+  const id = [$('grade').value, subject, $('lang').value, topic].join('|');
+  $('qs').textContent = 'Preparing quiz…';
+  let quiz;
+  try {
+    const raw = await gemini([{ type: 'text', text: `Make 5 multiple choice questions on "${topic}". Return only JSON: [{"q":"","options":["","","",""],"answer":0,"why":""}] where answer is the index of the correct option.` }]);
+    quiz = JSON.parse(raw.slice(raw.indexOf('['), raw.lastIndexOf(']') + 1));
+    const c = load('quizzes', {}); c[id] = quiz; save('quizzes', c);
+  } catch (e) {
+    quiz = load('quizzes', {})[id];
+    if (!quiz) return $('qs').textContent = e.message;
+  }
+  let done = 0, score = 0;
+  $('qs').textContent = '';
+  quiz.forEach((item, n) => {
+    const box = document.createElement('div'); box.className = 'msg'; box.textContent = `${n + 1}. ${item.q}\n`;
+    const note = document.createElement('p');
+    let answered = false;
+    item.options.forEach((opt, i) => {
+      const b = document.createElement('button'); b.textContent = opt; b.style.margin = '3px';
+      b.onclick = () => {
+        if (answered) return; answered = true; done++;
+        if (i === item.answer) { score++; me.xp += 10; }
+        note.textContent = (i === item.answer ? 'Correct. ' : `Answer: ${item.options[item.answer]}. `) + item.why;
+        if (done === quiz.length) {
+          me.log.push({ subject, topic, score, total: quiz.length });
+          note.textContent += `\nYour score: ${score}/${quiz.length}`;
+        }
+        stats();
+      };
+      box.append(b);
+    });
+    box.append(note); $('qs').append(box);
+  });
+};
+
+function stats() {
+  save('me', me);
+  const name = $('name').value.trim() || 'Student';
+  board[name] = me.xp; save('board', board);
+  const badges = [[10,'Curious Mind'],[100,'Problem Solver'],[300,'Scholar']].filter(b => me.xp >= b[0]).map(b => b[1]);
+  $('stats').textContent = `${me.xp} XP, level ${1 + Math.floor(me.xp / 100)}. Badges: ${badges.join(', ') || 'none yet'}`;
+  $('report').textContent = 'Recent quizzes\n' + (me.log.slice(-8).map(l => `${l.subject}, ${l.topic}: ${l.score}/${l.total}`).join('\n') || 'None yet')
+    + '\n\nLeaderboard (this device)\n' + Object.entries(board).sort((a, b) => b[1] - a[1]).map(([n, x], i) => `${i + 1}. ${n}: ${x} XP`).join('\n');
+}
+$('next').onclick = async () => {
+  $('plan').textContent = 'Thinking…';
+  try { $('plan').textContent = await gemini([{ type: 'text', text: 'Based on these quiz results ' + JSON.stringify(me.log.slice(-10)) + ', suggest 3 next topics with one practice question each.' }]); }
+  catch (e) { $('plan').textContent = e.message; }
+};
+stats();
+
+const chatLog = [];
+$('fab').onclick = () => {
+  $('helper').hidden = !$('helper').hidden;
+  $('fab').setAttribute('aria-expanded', !$('helper').hidden);
+  if (!$('helper').hidden) $('hq').focus();
+};
+function line(text, mine) {
+  const d = document.createElement('div'); d.className = 'msg' + (mine ? ' me' : ''); d.textContent = text;
+  $('hlog').append(d); $('hlog').scrollTop = $('hlog').scrollHeight; return d;
+}
+$('hform').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('hq').value.trim();
+  if (!q) return;
+  $('hq').value = ''; line(q, true); chatLog.push('Student: ' + q);
+  const out = line('Thinking…');
+  try {
+    const a = await gemini([{ type: 'text', text: chatLog.slice(-8).join('\n') }],
+      `You are a friendly study assistant for a Class ${$('grade').value} student. Reply in ${$('lang').selectedOptions[0].text}, in under 80 words, plain text. You also explain this app: Tutor tab for typed or photo doubts, Quiz tab for practice, Progress tab for XP, leaderboard and next topics.`);
+    out.textContent = a; chatLog.push('Assistant: ' + a);
+  } catch (err) { out.textContent = err.message; }
+  $('hlog').scrollTop = $('hlog').scrollHeight;
+};
+</script>
+<button id="fab" aria-expanded="false">💬 AI Assistant</button>
+<div id="helper" hidden>
+<div id="hlog"><div class="msg">Hi! I'm your study assistant. Ask me a quick doubt or how to use the app.</div></div>
+<form id="hform"><input id="hq" placeholder="Type here" aria-label="Message" autocomplete="off"><button>Send</button></form>
+</div>
+<style>
+body{padding-bottom:80px}
+#fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));border-radius:30px;padding:14px 18px;box-shadow:0 6px 18px #7c4ddb66;z-index:5}
+#helper{position:fixed;right:16px;bottom:calc(80px + env(safe-area-inset-bottom,0px));width:min(340px,calc(100vw - 32px));background:var(--bg);border:2px solid var(--hi);border-radius:14px;padding:10px;box-shadow:0 10px 30px #0003;z-index:5}
+#hlog{max-height:45vh;overflow-y:auto}#hform{display:flex;gap:6px}#hq{flex:1;min-width:0}
+</style>
+<script>
+const chatLog = [];
+$('fab').onclick = () => {
+  $('helper').hidden = !$('helper').hidden;
+  $('fab').setAttribute('aria-expanded', !$('helper').hidden);
+  if (!$('helper').hidden) $('hq').focus();
+};
+function say(text, mine) {
+  const d = document.createElement('div'); d.className = 'msg' + (mine ? ' me' : ''); d.textContent = text;
+  $('hlog').append(d); $('hlog').scrollTop = $('hlog').scrollHeight; return d;
+}
+$('hform').onsubmit = async e => {
+  e.preventDefault();
+  const q = $('hq').value.trim();
+  if (!q) return;
+  $('hq').value = ''; say(q, true);
+  const out = say('Thinking…');
+  try {
+    const answer = await gemini([{ type: 'text', text: chatLog.slice(-6).join('\n') + '\nStudent: ' + q }],
+      `You are a friendly study assistant inside the Elite Minds app for a Class ${$('grade').value} student. Reply in ${$('lang').selectedOptions[0].text}, briefly, in plain text. The app has a Tutor tab (questions, photo upload, voice), a Quiz tab and a Progress tab. Stay on school and app topics.`);
+    out.textContent = answer;
+    chatLog.push('Student: ' + q, 'Assistant: ' + answer);
+  } catch (err) { out.textContent = err.message; }
+  $('hlog').scrollTop = $('hlog').scrollHeight;
+};
+</script></body></html>
